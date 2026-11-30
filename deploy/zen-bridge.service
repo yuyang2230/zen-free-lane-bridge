@@ -10,10 +10,16 @@ ExecStart=/usr/bin/node /opt/zen-free-lane-bridge/bridge/zen-bridge.mjs
 Restart=always
 RestartSec=5
 
+# Load ZEN_BRIDGE_TOKEN from a root-readable file for remote/proxy access:
+#   /etc/zen-bridge.env should contain: ZEN_BRIDGE_TOKEN=<long-random-secret>
+EnvironmentFile=-/etc/zen-bridge.env
+
 # Free-lane backpressure — see README. These bound how hard we hit Zen's
 # anonymous per-model, per-IP quota.
 Environment=PORT=8799
-Environment=HOST=0.0.0.0
+# Default to loopback. Put a TLS reverse proxy in front for remote clients.
+# To bind directly, set HOST=0.0.0.0 here and configure ZEN_BRIDGE_TOKEN above.
+Environment=HOST=127.0.0.1
 Environment=ZEN_MIN_GAP_MS=9000
 Environment=ZEN_MAX_INFLIGHT=1
 Environment=ZEN_MAX_TOTAL=2

@@ -12,12 +12,14 @@ Usage
 -----
     export AGW_URL=http://gateway-host:8080
     export AGW_ADMIN_KEY=<admin bearer token>
+    export ZEN_BRIDGE_TOKEN=<bridge bearer token>
     python gateway/create-isolated-accounts.py
 
 Env
 ---
     AGW_URL         gateway base URL (default http://127.0.0.1:8080)
     AGW_ADMIN_KEY   Bearer token for /api/v1/admin
+    ZEN_BRIDGE_TOKEN Bearer token configured on zen-bridge
     BRIDGE          bridge base URL as the accounts should reach it
     MODELS          comma-separated model list (default: the bridge roster)
 """
@@ -31,6 +33,7 @@ import urllib.request
 
 AGW = os.environ.get("AGW_URL", "http://127.0.0.1:8080").rstrip("/")
 KEY = os.environ.get("AGW_ADMIN_KEY", "")
+BRIDGE_TOKEN = os.environ.get("ZEN_BRIDGE_TOKEN", "")
 BRIDGE = os.environ.get("BRIDGE", "http://127.0.0.1:8799/v1").rstrip("/")
 DEFAULT_MODELS = [
     "space-bunny-free",
@@ -44,6 +47,8 @@ MODELS = [m.strip() for m in os.environ.get("MODELS", ",".join(DEFAULT_MODELS)).
 
 if not KEY:
     sys.exit("set AGW_ADMIN_KEY to the gateway's /api/v1/admin bearer token")
+if not BRIDGE_TOKEN:
+    sys.exit("set ZEN_BRIDGE_TOKEN to the bridge's bearer token")
 
 
 def req(method, path, body=None, timeout=120):
@@ -104,7 +109,7 @@ for i, m in enumerate(MODELS):
         "name": name,
         "provider": "custom",
         "protocolType": "text",
-        "credential": "public",
+        "credential": BRIDGE_TOKEN,
         "serviceBaseURL": BRIDGE,
         "useGatewayProxy": False,
         "protocols": [{"protocol": "openaiChatCompletions", "authMode": "bearer"}],

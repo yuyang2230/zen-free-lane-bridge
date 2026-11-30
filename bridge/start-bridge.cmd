@@ -11,6 +11,11 @@ cd /d "%~dp0"
 set "LOG=%~dp0zen-bridge.log"
 if "%NODE%"=="" set "NODE=node.exe"
 
+REM Secure defaults: loopback only. Remote binds require ZEN_BRIDGE_TOKEN;
+REM clients send Authorization: Bearer <token>. Do not commit real tokens.
+if "%HOST%"=="" set "HOST=127.0.0.1"
+if not "%ZEN_BRIDGE_TOKEN%"=="" set "ZEN_BRIDGE_TOKEN=%ZEN_BRIDGE_TOKEN%"
+
 REM ---------------------------------------------------------------------------
 REM Free-lane backpressure. Zen meters the anonymous free lane per model and
 REM per IP, while the gateway cooldown is per account. These knobs stop one

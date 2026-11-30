@@ -14,6 +14,7 @@ one blown quota can make healthy models look broken.
 Usage:
     export AGW_URL=http://gateway-host:8080
     export AGW_ADMIN_KEY=<admin bearer token>
+    export ZEN_BRIDGE_TOKEN=<bridge bearer token>
     python gateway/health-check.py
 """
 
@@ -26,6 +27,8 @@ import urllib.request
 BRIDGE = os.environ.get("BRIDGE", "http://127.0.0.1:8799").rstrip("/")
 AGW = os.environ.get("AGW_URL", "").rstrip("/")
 KEY = os.environ.get("AGW_ADMIN_KEY", "")
+BRIDGE_TOKEN = os.environ.get("ZEN_BRIDGE_TOKEN", "")
+BRIDGE_HEADERS = {"Authorization": "Bearer " + BRIDGE_TOKEN} if BRIDGE_TOKEN else {}
 
 PROMPT = "reply with exactly: pong"
 
@@ -85,9 +88,9 @@ def sweep_bridge(models):
     print("=" * 72)
     print(f"BRIDGE sweep  {BRIDGE}")
     print("=" * 72)
-    code, data = get_json(f"{BRIDGE}/v1/models")
+    code, data = get_json(f"{BRIDGE}/v1/models", BRIDGE_HEADERS)
     if code != 200:
-        sys.exit(f"bridge not reachable: HTTP {code} {data}")
+        sys.exit(f"bridge not reachable: HTTP {code} {data}; set ZEN_BRIDGE_TOKEN if authentication is enabled")
     listed = [m["id"] for m in data.get("data", [])]
     print(f"roster ({len(listed)}): {', '.join(listed)}\n")
 
@@ -101,6 +104,7 @@ def sweep_bridge(models):
             f"{BRIDGE}/v1/chat/completions",
             {"model": m, "messages": [{"role": "user", "content": PROMPT}],
              "stream": False, "max_tokens": 32},
+            BRIDGE_HEADERS,
         )
         verdict, info = classify(c, raw)
         results[m] = (verdict, info)
@@ -140,17 +144,13 @@ def sweep_gateway():
 def main():
     code, data = get_json(f"{BRIDGE}/health")
     if code == 200:
-        wp = data.get("whitePool", {})
-        print(f"bridge health: {data.get('status')} | whitePool {wp.get('live')}/{wp.get('total')} live")
-        tripped = {m: v["openForMs"] for m, v in (data.get("circuits") or {}).items() if v.get("openForMs", 0) > 0}
-        if tripped:
-            print(f"circuits open: {tripped}")
-        print()
+        # Public health intentionally exposes only liveness, not pool/circuit details.
+        print(f"bridge health: {data.get('status')}\n")
 
     models_env = os.environ.get("MODELS", "")
     models = [m.strip() for m in models_env.split(",") if m.strip()] if models_env else None
     if models is None:
-        code, data = get_json(f"{BRIDGE}/v1/models")
+        code, data = get_json(f"{BRIDGE}/v1/models", BRIDGE_HEADERS)
         models = [m["id"] for m in data.get("data", [])] if code == 200 else []
 
     results = sweep_bridge(models)
