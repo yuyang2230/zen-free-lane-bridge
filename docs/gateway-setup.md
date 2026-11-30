@@ -46,7 +46,7 @@
 | 供应商类型 | `custom` / OpenAI 兼容 |
 | 协议 | `openaiChatCompletions`（Chat Completions） |
 | Base URL | `http://<桥IP>:8799/v1` |
-| 凭据 / API Key | `public`（桥不校验，上游走匿名通道） |
+| 凭据 / API Key | 桥的 `ZEN_BRIDGE_TOKEN`（网关以 Bearer 方式发送） |
 | 验证模型 | 该账号挂的那个模型 |
 | 模型列表 | **只放这一个模型** |
 | 最大并发 | `1`（免费通道按模型串行更稳） |
@@ -63,6 +63,7 @@ Zen 的免费额度是**按模型**计的，网关的冷却也是**按账号**�
 ```bash
 export AGW_URL=http://<网关IP>:8080
 export AGW_ADMIN_KEY=<admin key>      # /api/v1/admin 的 Bearer token
+export ZEN_BRIDGE_TOKEN=<bridge token> # 与桥进程配置一致
 python gateway/create-isolated-accounts.py
 ```
 

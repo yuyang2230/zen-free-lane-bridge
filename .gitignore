@@ -13,6 +13,10 @@ zen-white-sessions.json
 node_modules/
 npm-debug.log*
 
+# python
+__pycache__/
+*.pyc
+
 # os / editor
 .DS_Store
 Thumbs.db

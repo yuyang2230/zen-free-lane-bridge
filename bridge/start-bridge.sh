@@ -10,6 +10,10 @@ cd "$(dirname "$0")"
 LOG="zen-bridge.log"
 NODE="${NODE:-node}"
 
+# Secure default: loopback only. Remote binds require ZEN_BRIDGE_TOKEN, sent by
+# clients as Authorization: Bearer <token>. Keep real tokens out of this file.
+export HOST="${HOST:-127.0.0.1}"
+
 # --- free-lane backpressure -------------------------------------------------
 # Zen meters the anonymous free lane per model AND per IP, while the gateway's
 # cooldown is per account. These knobs stop one consumer from exhausting the

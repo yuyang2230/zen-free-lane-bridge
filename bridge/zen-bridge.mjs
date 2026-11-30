@@ -35,8 +35,8 @@
  * AI gateways cannot set custom headers on an upstream account, so they can
  * neither mint a compliant session id nor send the 1.19 identity headers.
  * This process sits in front, presents a plain OpenAI-compatible surface
- * (point your gateway account at http://<host>:8799/v1 with any key), and
- * does the shaping on the way out to Zen.
+ * (point your gateway account at http://<host>:8799/v1 with the bridge Bearer
+ * token), and does the shaping on the way out to Zen.
  *
  * Resilience
  * ----------
@@ -46,7 +46,9 @@
  * fallback costs one opencode invocation, so it is cooldown-gated.
  *
  * Env knobs (all optional)
- *   PORT, HOST                     listen address (default 8799 on 0.0.0.0)
+ *   PORT, HOST                     listen address (default 8799 on 127.0.0.1)
+ *   ZEN_BRIDGE_TOKEN               required Bearer token for non-loopback binds
+ *   ALLOW_INSECURE_REMOTE=1        explicitly permit remote bind without a token
  *   ZEN_MODELS                    comma-separated free roster
  *   ZEN_MIN_GAP_MS                min spacing between upstream calls per model
  *   ZEN_MAX_INFLIGHT              concurrent upstream calls per model
@@ -64,18 +66,41 @@
  */
 
 import { createServer } from "node:http";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const ZEN_BASE = process.env.ZEN_BASE || "https://opencode.ai/zen/v1";
 const PORT = Number(process.env.PORT || 8799);
-const HOST = process.env.HOST || "0.0.0.0";
-const ANONYMOUS_KEY = "public";
-const ALLOW_ANY_KEY = process.env.ALLOW_ANY_KEY === "1";
+const HOST = process.env.HOST || "127.0.0.1";
+const BRIDGE_TOKEN = (process.env.ZEN_BRIDGE_TOKEN || "").trim();
+const ALLOW_INSECURE_REMOTE = process.env.ALLOW_INSECURE_REMOTE === "1";
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+export function isLoopbackHost(host) {
+  const value = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  return value === "localhost" || value === "::1" || /^127(?:\.\d{1,3}){3}$/.test(value);
+}
+
+export function validateAccessConfig(host, token, allowInsecureRemote = false) {
+  if (!isLoopbackHost(host) && !token && !allowInsecureRemote) {
+    return "refusing unauthenticated remote listener; set ZEN_BRIDGE_TOKEN or bind HOST=127.0.0.1 "
+      + "(set ALLOW_INSECURE_REMOTE=1 only for an isolated, trusted lab network)";
+  }
+  return null;
+}
+
+/** Constant-time Bearer-token check. A missing configured token denies access. */
+export function hasValidBearer(req, expectedToken) {
+  if (!expectedToken) return false;
+  const header = req.headers?.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const supplied = Buffer.from(header.slice(7));
+  const expected = Buffer.from(expectedToken);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
 
 /**
  * Upstream mode.
@@ -878,38 +903,13 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
 
   if (req.method === "GET" && (path === "/health" || path === "/healthz")) {
-    const now = Date.now();
-    let ocServer = null;
-    if (MODE === "ocserver") {
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 2000);
-        const r = await fetch(`${OCC_URL}/session/status`, { signal: ctrl.signal });
-        clearTimeout(timer);
-        ocServer = { url: OCC_URL, reachable: r.ok };
-      } catch {
-        ocServer = { url: OCC_URL, reachable: false };
-      }
-    }
-    return sendJSON(res, 200, {
-      status: "ok", mode: MODE, ...(MODE === "ocserver" ? { ocServer } : { upstream: ZEN_BASE, userAgent: USER_AGENT }),
-      limiter: { minGapMs: MIN_GAP_MS, maxInflightPerModel: MAX_INFLIGHT, maxTotal: MAX_TOTAL,
-                 queueMax: QUEUE_MAX, maxInputChars: MAX_INPUT_CHARS,
-                 maxOutputTokens: MAX_OUTPUT_TOKENS, tripCooldownMs: TRIP_COOLDOWN_MS },
-      // which models the bridge is currently holding back after a Zen 429
-      circuits: Object.fromEntries(
-        [...lanes.entries()].map(([m, l]) => [m, {
-          inflight: l.inflight, queued: l.waiters.length,
-          openForMs: Math.max(0, l.openUntil - now),
-          gapLeftMs: Math.max(0, l.nextFreeAt - now),
-        }])),
-      whitePool: {
-        total: whiteLive.ids.length,
-        live: whiteLive.ids.filter((id) => !whiteLive.dead.has(id)).length,
-        dead: whiteLive.dead.size,
-        lastHarvestAt: lastHarvestAt ? new Date(lastHarvestAt).toISOString() : null,
-      },
-    });
+    // Deliberately minimal and public: no upstream URL, session pool, or queue data.
+    return sendJSON(res, 200, { status: "ok" });
+  }
+
+  if (!hasValidBearer(req, BRIDGE_TOKEN)) {
+    res.setHeader("WWW-Authenticate", 'Bearer realm="zen-bridge"');
+    return sendJSON(res, 401, { error: { type: "authentication_error", message: "valid bearer token required" } });
   }
 
   // Gateway health check / model discovery. Cached so a probe storm does not
@@ -977,13 +977,23 @@ async function listModels() {
   return data;
 }
 
-server.listen(PORT, HOST, () => {
-  console.log(`zen-bridge listening on http://${HOST}:${PORT}`);
-  console.log(`  upstream  : ${ZEN_BASE}`);
-  console.log(`  user-agent: ${USER_AGENT}`);
-  console.log(`  models    : ${FREE_ROSTER.length}`);
-  console.log(`  limiter   : gap=${MIN_GAP_MS}ms inflight/model=${MAX_INFLIGHT} `
-    + `total=${MAX_TOTAL} queue=${QUEUE_MAX} maxInput=${MAX_INPUT_CHARS}chars `
-    + `maxOutput=${MAX_OUTPUT_TOKENS}tok trip=${TRIP_COOLDOWN_MS}ms`);
-  if (ALLOW_ANY_KEY) console.log("  auth     : OPEN (no key check)");
-});
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const accessError = validateAccessConfig(HOST, BRIDGE_TOKEN, ALLOW_INSECURE_REMOTE);
+  if (accessError) {
+    console.error(`zen-bridge: ${accessError}`);
+    process.exit(1);
+  }
+
+  server.listen(PORT, HOST, () => {
+    console.log(`zen-bridge listening on http://${HOST}:${PORT}`);
+    console.log(`  auth     : ${BRIDGE_TOKEN ? "Bearer token required" : "no token configured; API routes reject all requests"}`);
+    console.log(`  upstream  : ${ZEN_BASE}`);
+    console.log(`  user-agent: ${USER_AGENT}`);
+    console.log(`  models    : ${FREE_ROSTER.length}`);
+    console.log(`  limiter   : gap=${MIN_GAP_MS}ms inflight/model=${MAX_INFLIGHT} `
+      + `total=${MAX_TOTAL} queue=${QUEUE_MAX} maxInput=${MAX_INPUT_CHARS}chars `
+      + `maxOutput=${MAX_OUTPUT_TOKENS}tok trip=${TRIP_COOLDOWN_MS}ms`);
+    console.log("  note     : keep the opencode server on loopback and never expose it directly");
+  });
+}

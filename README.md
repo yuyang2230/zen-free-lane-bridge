@@ -64,29 +64,37 @@ cd zen-free-lane-bridge
 # 进程 1：无头 opencode 服务（可信传输后端），默认 4096 端口
 bash deploy/start-ocserver.sh        # Windows: deploy\start-ocserver.cmd
 
-# 进程 2：桥（默认 ZEN_MODE=ocserver，指向 127.0.0.1:4096），默认 8799 端口
+# 进程 2：桥（默认 ZEN_MODE=ocserver，指向 127.0.0.1:4096），默认只听 127.0.0.1:8799
+# 远程/跨主机访问时，必须设置一个强随机 ZEN_BRIDGE_TOKEN
+export ZEN_BRIDGE_TOKEN="$(openssl rand -hex 32)"
 node bridge/zen-bridge.mjs           # 或 bash bridge/start-bridge.sh（自愈循环）
 ```
 
-自测：
+自测（Windows PowerShell 用 `$env:ZEN_BRIDGE_TOKEN="..."`）：
 
 ```bash
-curl http://127.0.0.1:8799/health          # mode=ocserver, ocServer.reachable=true
-curl http://127.0.0.1:8799/v1/models
+curl http://127.0.0.1:8799/health          # 仅返回 {"status":"ok"}
+curl http://127.0.0.1:8799/v1/models \
+  -H "Authorization: Bearer $ZEN_BRIDGE_TOKEN"
 
 curl http://127.0.0.1:8799/v1/chat/completions \
+  -H "Authorization: Bearer $ZEN_BRIDGE_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"model":"big-pickle","messages":[{"role":"user","content":"reply with exactly: pong"}]}'
 ```
 
-应看到 `pong`。桥不做入站鉴权——只在可信内网暴露，或 `HOST=127.0.0.1` 只听本机。
+应看到 `pong`。默认 `HOST=127.0.0.1`，避免暴露到局域网。远程监听必须设置
+`ZEN_BRIDGE_TOKEN`，否则进程拒绝启动；`ALLOW_INSECURE_REMOTE=1` 可显式跳过该保护，
+**仅建议用于隔离实验网络**。桥自身不提供 TLS，跨不可信网络请放在带 TLS 的反向代理后，
+并限制来源 IP。不要把 `opencode serve` 的 4096 端口直接暴露出去。
 
 ### 2. 接入 AI 网关
 
 以 1Panel AI Gateway 为例（其它支持"OpenAI 兼容上游账号"的网关同理）：
 
 1. 新建上游账号：`协议 = openaiChatCompletions`、`Base URL = http://<桥IP>:8799/v1`、
-   凭据随便填、验证模型选一个在册模型。
+   凭据填 `ZEN_BRIDGE_TOKEN`（网关需通过 `Authorization: Bearer <token>` 发送）、验证模型选一个在册模型。
+   若网关在另一台机器，先配置 `HOST=0.0.0.0` 与强 token，并限制防火墙来源；更推荐本机反向代理 + TLS。
 2. **每个免费模型建一个独立账号**，模型列表里只放这一个。
    原因：Zen 免费额度按模型计、网关冷却按账号计——一模型一账号后，
    一个模型 429 只冷却自己，不会拖垮其它健康模型。
@@ -98,7 +106,8 @@ curl http://127.0.0.1:8799/v1/chat/completions \
 
 ### 3. 接入编码 Agent
 
-Agent 侧不需要任何特殊适配，把"供应商"指向网关、模型选免费模型即可：
+Agent 侧不需要任何特殊适配，把“供应商”指向网关、模型选免费模型即可；如果直连桥，
+API Key 填 `ZEN_BRIDGE_TOKEN`：
 
 | 客户端 | 配置位置 | 要点 |
 |---|---|---|
@@ -136,6 +145,7 @@ Agent 侧不需要任何特殊适配，把"供应商"指向网关、模型选免
 
 ```
 bridge/zen-bridge.mjs              桥本体（单文件，零依赖；ZEN_MODE=ocserver|zen）
+test/access.test.mjs               鉴权与远程绑定安全回归测试（node --test）
 bridge/start-bridge.cmd / .sh      常驻启动器（5s 自愈循环）
 deploy/start-ocserver.cmd / .sh    opencode serve 自愈启动器（桥的后端）
 deploy/install-windows-task.ps1    一键装为 Windows 计划任务（-Component bridge|ocserver|both）
@@ -149,6 +159,7 @@ tools/zen-replay-probe.mjs             请求形状隔离梯子（复现门禁�
 docs/root-cause.md                     门禁机制完整考证（三层门禁演变）
 docs/gateway-setup.md                  网关接入详解
 docs/troubleshooting.md                症状 → 病因速查表
+SECURITY.md                            访问控制、远程暴露边界与漏洞上报
 ```
 
 ---
@@ -162,6 +173,7 @@ docs/troubleshooting.md                症状 → 病因速查表
   （上游侧缺陷）。它必须在独立网关账号里，坏了只冷却自己。
 - **额度按模型 + IP 计费**：保留桥的限流默认值；失控的长上下文 Agent 一天能烧光全部额度。
 - 本项目仅做协议适配与流量整形，不修改、不代理、不存储你的业务数据。
+- 安全边界、远程访问要求与漏洞上报方式见 [SECURITY.md](SECURITY.md)。
 
 ## License
 
